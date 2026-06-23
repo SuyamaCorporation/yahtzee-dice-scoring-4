@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ヤッツィー風ダイスゲーム</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .die {
+    width:56px; height:56px;
+    border-radius:10px;
+    font-size:2rem;
+    display:flex; align-items:center; justify-content:center;
+    cursor:pointer; user-select:none;
+    border:3px solid #475569;
+    transition: border-color 0.15s, transform 0.1s;
+  }
+  .die:hover { transform:scale(1.05); }
+  .die.held { border-color:#facc15; background:#1e3a5f; }
+  .die.rolling { animation: roll 0.4s ease-out; }
+  @keyframes roll {
+    0%   { transform: rotate(0deg) scale(1); }
+    25%  { transform: rotate(-20deg) scale(1.1); }
+    50%  { transform: rotate(20deg) scale(0.9); }
+    75%  { transform: rotate(-10deg) scale(1.05); }
+    100% { transform: rotate(0deg) scale(1); }
+  }
+  .score-row:hover td { background:#1e293b; }
+  .score-row.scored { color:#94a3b8; }
+  .score-row.available td.highlight { background:#1e3a5f; color:#93c5fd; cursor:pointer; }
+  .score-row.scored td.highlight { background:transparent; color:#94a3b8; cursor:default; }
+  .score-row td { padding:4px 8px; }
+  .bonus-row td { color:#facc15; }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen p-4">
+<div class="max-w-2xl mx-auto">
+  <h1 class="text-3xl font-bold text-center text-purple-300 mb-1">ヤッツィー風ダイスゲーム</h1>
+  <p class="text-center text-slate-400 text-sm mb-4">娯楽用途のオリジナルゲームです（公知のダイスゲームルール準拠）</p>
+
+  <!-- Mode toggle -->
+  <div class="flex gap-3 justify-center mb-4">
+    <button id="soloBtn" class="px-4 py-1 rounded bg-purple-700 hover:bg-purple-600 text-sm font-semibold">一人プレイ</button>
+    <button id="vsAIBtn" class="px-4 py-1 rounded bg-slate-600 hover:bg-slate-500 text-sm font-semibold">vs AI</button>
+  </div>
+
+  <!-- Game area -->
+  <div id="gameArea">
+    <div class="bg-slate-800 rounded-xl p-4 mb-4">
+      <!-- Turn & Roll info -->
+      <div class="flex justify-between items-center mb-3">
+        <div id="turnLabel" class="text-lg font-semibold text-yellow-300"></div>
+        <div class="flex items-center gap-3">
+          <span class="text-sm text-slate-400">残り振り回数: <span id="rollsLeft" class="text-white font-bold">3</span></span>
+          <button id="rollBtn" class="px-5 py-2 bg-purple-600 rounded-lg font-bold hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed transition" aria-label="サイコロを振る">振る 🎲</button>
+        </div>
+      </div>
+
+      <!-- Dice -->
+      <div id="diceArea" class="flex gap-3 justify-center flex-wrap mb-2"></div>
+      <p class="text-center text-xs text-slate-400">サイコロをクリックして保持（次の振りで固定）</p>
+    </div>
+
+    <!-- Scoresheet: two columns if vsAI -->
+    <div class="flex gap-4 justify-center flex-wrap">
+      <div id="playerScoreCard" class="flex-1 min-w-64 bg-slate-800 rounded-xl p-3">
+        <h2 class="text-base font-semibold text-purple-200 mb-2 text-center" id="playerCardTitle">スコアシート</h2>
+        <table class="w-full border-collapse text-sm" id="playerTable" aria-label="プレイヤースコアシート"></table>
+      </div>
+      <div id="aiScoreCard" class="hidden flex-1 min-w-64 bg-slate-800 rounded-xl p-3">
+        <h2 class="text-base font-semibold text-slate-300 mb-2 text-center">AI スコアシート</h2>
+        <table class="w-full border-collapse text-sm" id="aiTable" aria-label="AIスコアシート"></table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Over -->
+  <div id="gameOverDiv" class="hidden bg-slate-800 rounded-xl p-6 text-center mt-4">
+    <h2 class="text-2xl font-bold text-yellow-300 mb-2" id="gameOverMsg"></h2>
+    <p class="text-slate-300 mb-4" id="finalScores"></p>
+    <button id="restartBtn" class="px-6 py-2 bg-purple-600 rounded-lg font-bold hover:bg-purple-500">もう一度</button>
+  </div>
+
+  <!-- Records -->
+  <div class="bg-slate-800 rounded-xl p-4 mt-4">
+    <h2 class="text-base font-semibold text-purple-200 mb-2">戦績（直近10件）</h2>
+    <div id="recordsTable" class="text-sm"></div>
+  </div>
+</div>
+
+<script>
+const STORAGE_KEY = 'app-factory-yahtzee-dice-scoring-v1';
+
+// Categories
+const UPPER = [
+  { id:'ones',   name:'ワンズ',   desc:'1の合計' },
+  { id:'twos',   name:'ツーズ',   desc:'2の合計' },
+  { id:'threes', name:'スリーズ', desc:'3の合計' },
+  { id:'fours',  name:'フォーズ', desc:'4の合計' },
+  { id:'fives',  name:'ファイブズ',desc:'5の合計' },
+  { id:'sixes',  name:'シックスズ',desc:'6の合計' },
+];
+const LOWER = [
+  { id:'threeKind', name:'3オブカインド', desc:'同じ目3つ以上→合計' },
+  { id:'fourKind',  name:'4オブカインド', desc:'同じ目4つ以上→合計' },
+  { id:'fullHouse', name:'フルハウス',     desc:'3+2の組み合わせ→25' },
+  { id:'smStraight',name:'スモールストレート', desc:'連続4目→30' },
+  { id:'lgStraight',name:'ラージストレート', desc:'連続5目→40' },
+  { id:'fiveKind',  name:'ヤッツィー',    desc:'同じ目5つ→50' },
+  { id:'chance',    name:'チャンス',      desc:'全ての合計' },
+];
+const ALL_CATS = [...UPPER, ...LOWER];
+const UPPER_BONUS_THRESHOLD = 63;
+const UPPER_BONUS = 35;
+
+// ---- Score Calculation ----
+function calcScore(id, dice) {
+  const counts = Array(7).fill(0);
+  dice.forEach(d => counts[d]++);
+  const sum = dice.reduce((a,b)=>a+b,0);
+  const maxCount = Math.max(...counts);
+
+  switch(id) {
+    case 'ones':   return counts[1]*1;
+    case 'twos':   return counts[2]*2;
+    case 'threes': return counts[3]*3;
+    case 'fours':  return counts[4]*4;
+    case 'fives':  return counts[5]*5;
+    case 'sixes':  return counts[6]*6;
+    case 'threeKind': return maxCount>=3 ? sum : 0;
+    case 'fourKind':  return maxCount>=4 ? sum : 0;
+    case 'fullHouse': {
+      const vals = counts.filter(v=>v>0);
+      return (vals.includes(3) && vals.includes(2)) ? 25 : 0;
+    }
+    case 'smStraight': {
+      const uniq = [...new Set(dice)].sort((a,b)=>a-b);
+      return hasConsecutive(uniq, 4) ? 30 : 0;
+    }
+    case 'lgStraight': {
+      const uniq = [...new Set(dice)].sort((a,b)=>a-b);
+      return hasConsecutive(uniq, 5) ? 40 : 0;
+    }
+    case 'fiveKind': return maxCount>=5 ? 50 : 0;
+    case 'chance':   return sum;
+    default: return 0;
+  }
+}
+
+function hasConsecutive(sorted, len) {
+  let run = 1;
+  for (let i=1;i<sorted.length;i++) {
+    if (sorted[i] === sorted[i-1]+1) { run++; if (run>=len) return true; }
+    else if (sorted[i] !== sorted[i-1]) run=1;
+  }
+  return run>=len;
+}
+
+// ---- State ----
+let G = {
+  mode: 'solo',
+  phase: 'player', // 'player' | 'ai'
+  dice: [1,1,1,1,1],
+  held: [false,false,false,false,false],
+  rollsLeft: 3,
+  playerScores: {},
+  aiScores: {},
+  round: 1,
+  totalRounds: ALL_CATS.length,
+  records: [],
+  gameOver: false,
+};
+
+function loadData() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    G.records = d.records || [];
+  } catch(e) {}
+}
+
+function saveData() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ records: G.records }));
+}
+
+// ---- UI state ----
+let currentMode = 'solo';
+
+document.getElementById('soloBtn').addEventListener('click', () => { currentMode = 'solo'; startGame(); });
+document.getElementById('vsAIBtn').addEventListener('click', () => { currentMode = 'ai'; startGame(); });
+
+function startGame() {
+  G.mode = currentMode;
+  G.phase = 'player';
+  G.dice = [1,1,1,1,1];
+  G.held = [false,false,false,false,false];
+  G.rollsLeft = 3;
+  G.playerScores = {};
+  G.aiScores = {};
+  G.round = 1;
+  G.gameOver = false;
+
+  // Update mode buttons
+  document.getElementById('soloBtn').className = `px-4 py-1 rounded text-sm font-semibold ${G.mode==='solo'?'bg-purple-700':'bg-slate-600 hover:bg-slate-500'}`;
+  document.getElementById('vsAIBtn').className = `px-4 py-1 rounded text-sm font-semibold ${G.mode==='ai'?'bg-purple-700':'bg-slate-600 hover:bg-slate-500'}`;
+
+  if (G.mode === 'ai') {
+    document.getElementById('aiScoreCard').classList.remove('hidden');
+    document.getElementById('playerCardTitle').textContent = 'あなた';
+  } else {
+    document.getElementById('aiScoreCard').classList.add('hidden');
+    document.getElementById('playerCardTitle').textContent = 'スコアシート';
+  }
+
+  document.getElementById('gameOverDiv').classList.add('hidden');
+  document.getElementById('gameArea').style.display = '';
+
+  renderDice();
+  renderScoresheet('playerTable', G.playerScores, true);
+  if (G.mode === 'ai') renderScoresheet('aiTable', G.aiScores, false);
+  updateUI();
+}
+
+function updateUI() {
+  document.getElementById('rollsLeft').textContent = G.rollsLeft;
+  const isPlayerTurn = G.phase === 'player';
+  const rollBtn = document.getElementById('rollBtn');
+  rollBtn.disabled = G.rollsLeft === 0 || G.gameOver || !isPlayerTurn;
+
+  if (G.gameOver) {
+    document.getElementById('turnLabel').textContent = 'ゲーム終了';
+    return;
+  }
+  if (G.mode === 'solo') {
+    document.getElementById('turnLabel').textContent = `ラウンド ${G.round}/${G.totalRounds}`;
+  } else {
+    const who = G.phase === 'player' ? 'あなたの番' : 'AI の番';
+    document.getElementById('turnLabel').textContent = `ラウンド ${G.round}/${G.totalRounds} — ${who}`;
+  }
+}
+
+// ---- Dice ----
+function dieFace(n) {
+  return ['⚀','⚁','⚂','⚃','⚄','⚅'][n-1];
+}
+
+function renderDice() {
+  const area = document.getElementById('diceArea');
+  area.innerHTML = '';
+  G.dice.forEach((d, i) => {
+    const el = document.createElement('div');
+    el.className = 'die bg-slate-700 text-white select-none';
+    if (G.held[i]) el.classList.add('held');
+    el.textContent = dieFace(d);
+    el.setAttribute('aria-label', `サイコロ${i+1} 値${d}${G.held[i]?'（保持中）':''}`);
+    el.setAttribute('role', 'button');
+    el.setAttribute('tabindex', '0');
+    el.addEventListener('click', () => toggleHold(i));
+    el.addEventListener('keydown', e => { if(e.key==='Enter'||e.key===' ') toggleHold(i); });
+    area.appendChild(el);
+  });
+}
+
+function toggleHold(i) {
+  if (G.rollsLeft === 3 || G.rollsLeft === 0) return;
+  if (G.phase !== 'player') return;
+  G.held[i] = !G.held[i];
+  renderDice();
+}
+
+document.getElementById('rollBtn').addEventListener('click', () => {
+  if (G.rollsLeft === 0 || G.phase !== 'player') return;
+  rollDice();
+});
+
+function rollDice(heldOverride) {
+  const h = heldOverride || G.held;
+  G.dice = G.dice.map((d, i) => h[i] ? d : (Math.floor(Math.random()*6)+1));
+  G.rollsLeft--;
+  animateDice(h);
+  updateUI();
+  renderScoresheet('playerTable', G.playerScores, true);
+}
+
+function animateDice(held) {
+  const area = document.getElementById('diceArea');
+  const dies = area.querySelectorAll('.die');
+  dies.forEach((el, i) => {
+    if (!held[i]) {
+      el.textContent = dieFace(G.dice[i]);
+      el.classList.add('rolling');
+      setTimeout(() => el.classList.remove('rolling'), 400);
+    }
+  });
+}
+
+// ---- Scoresheet ----
+function renderScoresheet(tableId, scores, interactive) {
+  const table = document.getElementById(tableId);
+  table.innerHTML = '';
+
+  const renderCat = (cats, sectionLabel) => {
+    const headTr = document.createElement('tr');
+    headTr.innerHTML = `<td colspan="3" class="text-xs text-slate-500 pt-3 pb-1 font-semibold">${sectionLabel}</td>`;
+    table.appendChild(headTr);
+
+    cats.forEach(cat => {
+      const tr = document.createElement('tr');
+      tr.className = 'score-row';
+      const isScored = cat.id in scores;
+      if (isScored) tr.classList.add('scored');
+      const potential = (!isScored && G.rollsLeft < 3) ? calcScore(cat.id, G.dice) : null;
+      if (!isScored) tr.classList.add('available');
+
+      const nameTd = document.createElement('td');
+      nameTd.textContent = cat.name;
+      nameTd.title = cat.desc;
+
+      const scoreTd = document.createElement('td');
+      scoreTd.className = 'text-right font-mono highlight';
+      if (isScored) {
+        scoreTd.textContent = scores[cat.id];
+      } else if (potential !== null) {
+        scoreTd.textContent = potential;
+        scoreTd.classList.add('text-blue-300');
+      } else {
+        scoreTd.textContent = '-';
+      }
+
+      const descTd = document.createElement('td');
+      descTd.className = 'text-slate-500 text-xs pl-2 hidden sm:table-cell';
+      descTd.textContent = cat.desc;
+
+      tr.appendChild(nameTd);
+      tr.appendChild(scoreTd);
+      tr.appendChild(descTd);
+
+      if (interactive && !isScored && G.rollsLeft < 3) {
+        tr.classList.add('cursor-pointer');
+        scoreTd.classList.add('highlight');
+        tr.addEventListener('click', () => selectCategory(cat.id));
+        scoreTd.setAttribute('role','button');
+        scoreTd.setAttribute('aria-label', `${cat.name}を選択 得点${potential}`);
+      }
+
+      table.appendChild(tr);
+    });
+  };
+
+  renderCat(UPPER, '上段');
+
+  // Upper bonus
+  const upperSum = UPPER.reduce((s, c) => s + (scores[c.id] || 0), 0);
+  const bonusTr = document.createElement('tr');
+  bonusTr.className = 'bonus-row';
+  bonusTr.innerHTML = `<td class="text-xs">上段ボーナス(63+)</td><td class="text-right font-mono">${upperSum >= UPPER_BONUS_THRESHOLD ? UPPER_BONUS : `${upperSum}/63`}</td><td></td>`;
+  table.appendChild(bonusTr);
+
+  renderCat(LOWER, '下段');
+
+  // Total
+  const total = calcTotal(scores);
+  const totalTr = document.createElement('tr');
+  totalTr.className = 'border-t border-slate-600 font-bold';
+  totalTr.innerHTML = `<td class="pt-2 text-yellow-300">合計</td><td class="text-right font-mono text-yellow-300 pt-2">${total}</td><td></td>`;
+  table.appendChild(totalTr);
+}
+
+function calcTotal(scores) {
+  const upperSum = UPPER.reduce((s, c) => s + (scores[c.id] || 0), 0);
+  const bonus = upperSum >= UPPER_BONUS_THRESHOLD ? UPPER_BONUS : 0;
+  const lowerSum = LOWER.reduce((s, c) => s + (scores[c.id] || 0), 0);
+  return upperSum + bonus + lowerSum;
+}
+
+function selectCategory(id) {
+  if (G.phase !== 'player' || G.rollsLeft === 3) return;
+  if (id in G.playerScores) return;
+  G.playerScores[id] = calcScore(id, G.dice);
+  afterScore('player');
+}
+
+function afterScore(who) {
+  if (who === 'player') {
+    const scored = Object.keys(G.playerScores).length;
+    if (G.mode === 'solo') {
+      if (scored >= ALL_CATS.length) { endGame(); return; }
+      G.rollsLeft = 3;
+      G.held = [false,false,false,false,false];
+      G.round = scored + 1;
+      renderDice();
+      renderScoresheet('playerTable', G.playerScores, true);
+      updateUI();
+    } else {
+      // Switch to AI turn
+      G.phase = 'ai';
+      G.rollsLeft = 0;
+      updateUI();
+      renderScoresheet('playerTable', G.playerScores, false);
+      setTimeout(runAITurn, 600);
+    }
+  } else {
+    // AI scored
+    const pScored = Object.keys(G.playerScores).length;
+    const aScored = Object.keys(G.aiScores).length;
+    if (pScored >= ALL_CATS.length && aScored >= ALL_CATS.length) { endGame(); return; }
+    G.phase = 'player';
+    G.rollsLeft = 3;
+    G.held = [false,false,false,false,false];
+    G.round = Math.min(pScored, aScored) + 1;
+    renderDice();
+    renderScoresheet('playerTable', G.playerScores, true);
+    renderScoresheet('aiTable', G.aiScores, false);
+    updateUI();
+  }
+}
+
+// ---- AI ----
+function runAITurn() {
+  // AI rolls 3 times then picks best category
+  let aiDice = [1,1,1,1,1].map(()=>Math.floor(Math.random()*6)+1);
+  const available = ALL_CATS.filter(c => !(c.id in G.aiScores));
+
+  // Roll 1
+  aiDice = doAIRoll(aiDice, available);
+  // Roll 2
+  aiDice = doAIRoll(aiDice, available);
+  // Roll 3 (final)
+  aiDice = aiDice.map(()=>Math.floor(Math.random()*6)+1);
+
+  // Pick best category
+  let best = null, bestScore = -1;
+  for (const cat of available) {
+    const s = calcScore(cat.id, aiDice);
+    if (s > bestScore || best === null) { best = cat.id; bestScore = s; }
+  }
+  if (!best) best = available[0].id;
+  G.aiScores[best] = bestScore;
+  renderScoresheet('aiTable', G.aiScores, false);
+  afterScore('ai');
+}
+
+function doAIRoll(dice, available) {
+  // Decide which dice to hold based on best potential
+  const bestHeld = findBestHold(dice, available);
+  return dice.map((d, i) => bestHeld[i] ? d : (Math.floor(Math.random()*6)+1));
+}
+
+function findBestHold(dice, available) {
+  // Try all 32 hold combinations, pick one maximizing expected score
+  let bestVal = -1, bestHeld = [false,false,false,false,false];
+  for (let mask=0; mask<32; mask++) {
+    const held = [0,1,2,3,4].map(i=>(mask>>i)&1 ? true : false);
+    const heldDice = dice.filter((_,i)=>held[i]);
+    let val = 0;
+    // Estimate value of keeping these dice
+    for (const cat of available) {
+      // Score with current dice as sample
+      val = Math.max(val, calcScore(cat.id, dice));
+    }
+    if (val > bestVal) { bestVal = val; bestHeld = held; }
+  }
+  return bestHeld;
+}
+
+// ---- End game ----
+function endGame() {
+  G.gameOver = true;
+  document.getElementById('rollBtn').disabled = true;
+  const pTotal = calcTotal(G.playerScores);
+  const aTotal = G.mode === 'ai' ? calcTotal(G.aiScores) : null;
+
+  const div = document.getElementById('gameOverDiv');
+  div.classList.remove('hidden');
+
+  let msg, resultStr;
+  if (G.mode === 'solo') {
+    msg = `ゲーム終了！ 最終スコア: ${pTotal}点`;
+    resultStr = `${pTotal}点`;
+    document.getElementById('finalScores').textContent = '';
+  } else {
+    if (pTotal > aTotal) { msg = '🎉 あなたの勝利！'; resultStr = '勝利'; }
+    else if (pTotal < aTotal) { msg = '💻 AI の勝利！'; resultStr = '敗北'; }
+    else { msg = '引き分け！'; resultStr = '引き分け'; }
+    document.getElementById('finalScores').textContent = `あなた: ${pTotal}点 / AI: ${aTotal}点`;
+  }
+  document.getElementById('gameOverMsg').textContent = msg;
+
+  // Save record
+  const rec = {
+    date: new Date().toLocaleDateString('ja-JP'),
+    mode: G.mode === 'solo' ? '一人' : 'vsAI',
+    score: pTotal,
+    result: resultStr,
+  };
+  G.records.unshift(rec);
+  if (G.records.length > 10) G.records = G.records.slice(0,10);
+  saveData();
+  renderRecords();
+}
+
+document.getElementById('restartBtn').addEventListener('click', startGame);
+
+function renderRecords() {
+  const el = document.getElementById('recordsTable');
+  if (G.records.length === 0) { el.textContent = 'まだ戦績がありません。'; return; }
+  el.innerHTML = `<table class="w-full text-center border-collapse">
+    <thead><tr class="text-slate-400"><th>日付</th><th>モード</th><th>スコア</th><th>結果</th></tr></thead>
+    <tbody>${G.records.map(r=>`<tr class="border-t border-slate-700 ${r.result==='勝利'?'text-green-400':r.result==='敗北'?'text-red-400':'text-slate-300'}">
+      <td class="py-1">${r.date}</td><td>${r.mode}</td><td>${r.score}</td><td>${r.result}</td>
+    </tr>`).join('')}</tbody>
+  </table>`;
+}
+
+// Init
+loadData();
+renderRecords();
+startGame();
+</script>
+</body>
+</html>
